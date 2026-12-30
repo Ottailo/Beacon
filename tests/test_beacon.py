@@ -200,6 +200,42 @@ class TestBeacon(unittest.TestCase):
             self.assertIn(g_res.returncode, (0, 1))
             self.assertEqual(json.loads(g_res.stdout)["command"], "geo-audit")
 
+    def test_open_seo_spa_heading_skip_alt_and_sitemap_audit(self):
+        spa_html = '<html><head><title>App</title></head><body><div id="root"></div><script src="/app.js"></script></body></html>'
+        spa_res = beacon.audit_seo(spa_html)
+        codes = {f["code"] for f in spa_res["findings"]}
+        self.assertIn("javascript-rendering-suspected", codes)
+
+        skip_html = '<html><head><title>Valid Page Title Here</title><meta name="description" content="' + ("x" * 90) + '"><link rel="canonical" href="https://example.com/"></head><body><h1>Main</h1><h3>Skipped</h3><img src="a.png"></body></html>'
+        skip_res = beacon.audit_seo(skip_html)
+        skip_codes = {f["code"] for f in skip_res["findings"]}
+        self.assertIn("heading-order-skip", skip_codes)
+        self.assertIn("images-missing-alt", skip_codes)
+
+        bad_sm = "<urlset><url><loc>https://example.com/a</loc></url><url><loc>https://example.com/a</loc></url><url><loc>https://other.com/b</loc></url></urlset>"
+        sm_res = beacon.audit_sitemap(bad_sm, expected_host="example.com")
+        self.assertFalse(sm_res["ok"])
+        self.assertEqual(sm_res["duplicate_urls"], ["https://example.com/a"])
+        self.assertEqual(sm_res["cross_origin_urls"], ["https://other.com/b"])
+
+    def test_http_headers_ttfb_and_waf_challenge(self):
+        html = '<html><head><title>Valid Page Title Here</title><meta name="description" content="' + ("x" * 90) + '"><link rel="canonical" href="https://example.com/a"></head><body><h1>Main</h1><p>Just a moment... cloudflare</p></body></html>'
+        res = beacon.audit_seo(
+            html,
+            response_headers={
+                "X-Robots-Tag": "noindex, nofollow",
+                "Link": '<https://example.com/b>; rel="canonical"',
+                "cf-mitigated": "challenge",
+            },
+            ttfb_ms=1850.0,
+            status_code=403,
+        )
+        codes = {f["code"] for f in res["findings"]}
+        self.assertIn("header-noindex", codes)
+        self.assertIn("canonical-conflict", codes)
+        self.assertIn("waf-bot-challenge", codes)
+        self.assertIn("slow-response", codes)
+
 
 if __name__ == "__main__":
     unittest.main()

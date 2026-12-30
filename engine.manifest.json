@@ -9,7 +9,8 @@
     "seo-audit",
     "cro-lint",
     "geo-audit",
-    "pricing-lint"
+    "pricing-lint",
+    "sitemap-audit"
   ],
   "testCmd": "python -m unittest discover -s tests -p \"test_*.py\"",
   "pinnedSources": [

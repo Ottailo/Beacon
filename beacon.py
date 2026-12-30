@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from html.parser import HTMLParser
@@ -102,6 +103,9 @@ class _PageParser(HTMLParser):
         self.paragraphs: list[str] = []
         self._in_p = False
         self._p_parts: list[str] = []
+        self.images_missing_alt = 0
+        self.has_spa_root = False
+        self.has_script_tag = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag_l = tag.lower()
@@ -111,7 +115,7 @@ class _PageParser(HTMLParser):
             self.in_body = True
         elif tag_l == "title":
             self.in_title = True
-        elif tag_l in ("h1", "h2", "h3", "h4"):
+        elif tag_l in ("h1", "h2", "h3", "h4", "h5", "h6"):
             self._heading_tag = tag_l
             self._heading_parts = []
             if tag_l == "h1":
@@ -119,6 +123,12 @@ class _PageParser(HTMLParser):
                 self.h1_parts = []
                 if self.first_h1_pos is None:
                     self.first_h1_pos = self._char_cursor
+        elif tag_l == "img":
+            if "alt" not in attr_map:
+                self.images_missing_alt += 1
+        elif tag_l in ("div", "app-root"):
+            if tag_l == "app-root" or attr_map.get("id", "") in ("root", "app", "__next", "__nuxt"):
+                self.has_spa_root = True
         elif tag_l == "p":
             self._in_p = True
             self._p_parts = []
@@ -140,6 +150,7 @@ class _PageParser(HTMLParser):
             if "canonical" in rel_tokens:
                 self.canonicals.append(attr_map.get("href", "").strip())
         elif tag_l == "script":
+            self.has_script_tag = True
             self.in_script_or_style = True
             if attr_map.get("type", "").strip().lower() == "application/ld+json":
                 self.in_jsonld = True
@@ -169,7 +180,7 @@ class _PageParser(HTMLParser):
             self.in_body = False
         elif tag_l == "title":
             self.in_title = False
-        elif tag_l in ("h1", "h2", "h3", "h4"):
+        elif tag_l in ("h1", "h2", "h3", "h4", "h5", "h6"):
             text = re.sub(r"\s+", " ", "".join(self._heading_parts)).strip()
             if text:
                 self.headings.append({"tag": tag_l, "text": text, "pos": self._char_cursor})
@@ -222,6 +233,11 @@ class _PageParser(HTMLParser):
 
 
 def _fetch_text(url: str, timeout: int = 15) -> tuple[int, str]:
+    page = _fetch_page(url, timeout=timeout)
+    return page["status"], page["body"]
+
+
+def _fetch_page(url: str, timeout: int = 15) -> dict[str, Any]:
     req = urllib.request.Request(
         url,
         headers={
@@ -229,9 +245,18 @@ def _fetch_text(url: str, timeout: int = 15) -> tuple[int, str]:
             "Accept": "text/html,text/plain,application/xhtml+xml;q=0.9,*/*;q=0.8",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        charset = resp.headers.get_content_charset() or "utf-8"
-        return resp.status, resp.read().decode(charset, errors="replace")
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ttfb_ms = round((time.perf_counter() - t0) * 1000, 1)
+            charset = resp.headers.get_content_charset() or "utf-8"
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            return {"status": resp.status, "body": resp.read().decode(charset, errors="replace"), "headers": headers, "ttfb_ms": ttfb_ms}
+    except urllib.error.HTTPError as exc:
+        ttfb_ms = round((time.perf_counter() - t0) * 1000, 1)
+        headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
+        body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        return {"status": exc.code, "body": body, "headers": headers, "ttfb_ms": ttfb_ms}
 
 
 def validate_llms_txt(content: str) -> dict[str, Any]:
@@ -260,13 +285,49 @@ def validate_llms_txt(content: str) -> dict[str, Any]:
 def validate_robots_txt(content: str) -> dict[str, Any]:
     has_user_agent = bool(re.search(r"(?im)^\s*User-agent\s*:", content))
     mentioned_ai_bots = [bot for bot in AI_BOTS if re.search(rf"(?im)\b{re.escape(bot)}\b", content)]
+    search_bots = [b for b in ("OAI-SearchBot", "ChatGPT-User", "PerplexityBot") if re.search(rf"(?im)\b{re.escape(b)}\b", content)]
+    training_bots = [b for b in ("GPTBot", "Google-Extended", "CCBot") if re.search(rf"(?im)\b{re.escape(b)}\b", content)]
+    sitemaps = re.findall(r"(?im)^\s*Sitemap\s*:\s*(\S+)", content)
     blocks_all = bool(
         re.search(r"(?is)User-agent\s*:\s*\*\s*[\r\n]+(?:[^\r\n]*[\r\n]+)*?Disallow\s*:\s*/\s*$", content)
     )
     return {
         "has_user_agent": has_user_agent,
         "mentioned_ai_bots": mentioned_ai_bots,
+        "search_bots": search_bots,
+        "training_bots": training_bots,
+        "sitemaps": sitemaps,
         "blocks_all": blocks_all,
+    }
+
+
+def audit_sitemap(xml_text: str, expected_host: str | None = None) -> dict[str, Any]:
+    """Validate sitemap.xml / sitemapindex <loc> URLs for format, duplicates, and same-origin host."""
+    locs = [m.strip() for m in re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", xml_text, flags=re.IGNORECASE)]
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    invalid: list[str] = []
+    cross_origin: list[str] = []
+
+    for loc in locs:
+        parsed = urlparse(loc)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            invalid.append(loc)
+        if loc in seen:
+            duplicates.append(loc)
+        seen.add(loc)
+        if expected_host and parsed.netloc and parsed.netloc.lower() != expected_host.lower():
+            cross_origin.append(loc)
+
+    ok = bool(locs) and not invalid and not duplicates and not cross_origin
+    return {
+        "command": "sitemap-audit",
+        "ok": ok,
+        "url_count": len(locs),
+        "unique_count": len(seen),
+        "invalid_urls": invalid,
+        "duplicate_urls": duplicates,
+        "cross_origin_urls": cross_origin,
     }
 
 
@@ -274,6 +335,9 @@ def audit_seo(
     html: str,
     robots_txt: str | None = None,
     llms_txt: str | None = None,
+    response_headers: dict[str, str] | None = None,
+    ttfb_ms: float | None = None,
+    status_code: int | None = None,
 ) -> dict[str, Any]:
     parser = _PageParser()
     parser.feed(html)
@@ -316,7 +380,22 @@ def audit_seo(
     else:
         add("PASS", "h1-ok", "Single <h1> present.")
 
+    # Heading order skip (h1 -> h3 etc.)
+    levels = [int(h["tag"][1]) for h in parser.headings]
+    for a, b in zip(levels, levels[1:]):
+        if b > a + 1:
+            add("WARN", "heading-order-skip", f"Heading level skipped from h{a} to h{b}.")
+            break
+
+    if parser.images_missing_alt > 0:
+        add("WARN", "images-missing-alt", f"{parser.images_missing_alt} <img> tag(s) missing alt attribute.")
+
     noindex = any("noindex" in r.lower() for r in parser.meta_robots)
+    plain_words = re.findall(r"\b\w+\b", " ".join(parser.body_text_parts))
+    if parser.has_spa_root and parser.has_script_tag and len(plain_words) < 20 and not parser.headings:
+        add("FAIL", "javascript-rendering-suspected", "Empty SPA shell detected (<20 words, 0 headings) — SSR/prerender needed for SEO & AI bots.")
+    elif not noindex and len(plain_words) < 150:
+        add("INFO", "thin-content", f"Indexable page has {len(plain_words)} words (<150).")
     if noindex:
         add("WARN", "meta-noindex", "Page has meta robots noindex directive.")
 
@@ -361,6 +440,26 @@ def audit_seo(
                 add("WARN", "jsonld-no-context", f"JSON-LD block #{idx} missing @context.")
         if schema_types and not any(f["code"] == "invalid-jsonld" for f in findings):
             add("PASS", "jsonld-ok", f"Valid JSON-LD types: {', '.join(schema_types)}.")
+
+    if response_headers:
+        hdrs = {k.lower(): v for k, v in response_headers.items()}
+        if "noindex" in hdrs.get("x-robots-tag", "").lower():
+            add("WARN", "header-noindex", "HTTP X-Robots-Tag header contains noindex.")
+        link_hdr = hdrs.get("link", "")
+        canon_m = re.search(r"<([^>]+)>\s*;\s*rel=[\"']?canonical[\"']?", link_hdr, re.IGNORECASE)
+        if canon_m and parser.canonicals:
+            hdr_canon = canon_m.group(1).strip().rstrip("/")
+            html_canon = parser.canonicals[0].strip().rstrip("/")
+            if hdr_canon != html_canon:
+                add("FAIL", "canonical-conflict", f"HTTP Link canonical '{hdr_canon}' conflicts with HTML canonical '{html_canon}'.")
+        if "cf-mitigated" in hdrs:
+            add("FAIL", "waf-bot-challenge", "Response blocked by Cloudflare bot challenge (cf-mitigated).")
+
+    if status_code in (403, 503) and re.search(r"just a moment|attention required|cloudflare|captcha", html, re.IGNORECASE):
+        add("FAIL", "waf-bot-challenge", f"HTTP {status_code} WAF/bot-challenge interstitial detected.")
+
+    if ttfb_ms is not None and ttfb_ms > 1500:
+        add("WARN", "slow-response", f"TTFB {ttfb_ms}ms exceeds 1500ms threshold.")
 
     fail_count = sum(1 for f in findings if f["level"] == "FAIL")
     warn_count = sum(1 for f in findings if f["level"] == "WARN")
@@ -743,6 +842,11 @@ def build_parser() -> argparse.ArgumentParser:
     price_p.add_argument("target", nargs="?", help="Path to HTML or Markdown pricing file")
     price_p.add_argument("--file", help="Path to HTML or Markdown pricing file")
     price_p.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    sm_p = sub.add_parser("sitemap-audit", help="Validate sitemap.xml <loc> URLs, duplicates, and origin")
+    sm_p.add_argument("file", help="Path to sitemap.xml file")
+    sm_p.add_argument("--host", default=None, help="Expected host (e.g. example.com)")
+    sm_p.add_argument("--json", action="store_true", help="Emit JSON output")
     return parser
 
 
@@ -763,7 +867,8 @@ def main(argv: list[str] | None = None) -> int:
             elif (p.parent / "llms.txt").exists():
                 llms_txt = (p.parent / "llms.txt").read_text(encoding="utf-8")
         else:
-            _, html = _fetch_text(args.url)
+            page = _fetch_page(args.url)
+            html = page["body"]
             parsed = urlparse(args.url)
             base = f"{parsed.scheme}://{parsed.netloc}"
             if args.robots:
@@ -780,7 +885,17 @@ def main(argv: list[str] | None = None) -> int:
                     _, llms_txt = _fetch_text(f"{base}/llms.txt")
                 except (urllib.error.URLError, OSError):
                     llms_txt = None
-        report = audit_seo(html, robots_txt=robots_txt, llms_txt=llms_txt)
+        if args.file:
+            report = audit_seo(html, robots_txt=robots_txt, llms_txt=llms_txt)
+        else:
+            report = audit_seo(
+                html,
+                robots_txt=robots_txt,
+                llms_txt=llms_txt,
+                response_headers=page["headers"],
+                ttfb_ms=page["ttfb_ms"],
+                status_code=page["status"],
+            )
         _print_report(report, args.json)
         return 1 if report["summary"]["fail"] > 0 else 0
 
@@ -844,6 +959,12 @@ def main(argv: list[str] | None = None) -> int:
         report = lint_pricing(content, is_html=is_html)
         _print_report(report, args.json)
         return 1 if report["summary"]["fail"] > 0 else 0
+
+    if args.command == "sitemap-audit":
+        xml_text = Path(args.file).read_text(encoding="utf-8")
+        res = audit_sitemap(xml_text, expected_host=args.host)
+        print(json.dumps(res, indent=2))
+        return 0 if res["ok"] else 1
 
     return 2
 
