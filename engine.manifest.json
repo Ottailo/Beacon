@@ -1,0 +1,48 @@
+{
+  "name": "Beacon",
+  "version": "1.0.0",
+  "personal_use": true,
+  "description": "Deterministic SEO/GEO and CRO verification CLI for HTML pages, llms.txt, JSON-LD, and conversion copy.",
+  "entrypoint": "beacon.py",
+  "runtime": "python3",
+  "commands": [
+    "seo-audit",
+    "cro-lint",
+    "geo-audit",
+    "pricing-lint"
+  ],
+  "testCmd": "python -m unittest discover -s tests -p \"test_*.py\"",
+  "pinnedSources": [
+    {
+      "repo": "Repos/claude-seo",
+      "sha": "63e1a5905c709e2149f0143d6c29b67892baa140",
+      "license": "MIT",
+      "mechanism": "Deterministic on-page title, meta description, canonical, H1, robots, and JSON-LD validation (scripts/page_checks.py)"
+    },
+    {
+      "repo": "Repos/geo-seo-claude",
+      "sha": "989cae01e8ebbc42a9ec798eb9e7cb423f5ec89c",
+      "license": "MIT",
+      "mechanism": "llms.txt structure validation, AI crawler access, and passage citability scoring (scripts/llmstxt_generator.py, scripts/citability_scorer.py)"
+    },
+    {
+      "repo": "Repos/coreyhaines31-marketingskills",
+      "sha": "52e78c716af775e50b80f72025413872aa0b09b5",
+      "license": "MIT",
+      "mechanism": "Above-the-fold clarity, action-oriented CTA linting, pricing tier anchoring, and conversion copy hygiene (copywriting, page-cro)"
+    },
+    {
+      "repo": "Repos/pm-skills",
+      "sha": "9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef",
+      "license": "MIT",
+      "mechanism": "GTM value-proposition specificity, pricing packaging checks, and unresolved placeholder detection"
+    },
+    {
+      "repo": "Repos/open-seo",
+      "sha": "326d05619022b6d31d6cf99f086730af4c6767bc",
+      "license": "MIT",
+      "mechanism": "AI visibility audit signals: direct-answer lead density, AI crawler access, and citable evidence checks (ai-visibility-audit/SKILL.md)"
+    }
+  ],
+  "testCommand": "python -m unittest discover -s tests -p \"test_*.py\""
+}
