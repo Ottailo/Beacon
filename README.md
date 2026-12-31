@@ -1,8 +1,4 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="Beacon SEO & CRO Studio Banner" width="100%" />
-</p>
-
-<p align="center">
   <img src="https://img.shields.io/badge/version-2.0.0-eab308?style=flat-square" alt="Version 2.0.0" />
   <img src="https://img.shields.io/badge/tier-audit--studio-facc15?style=flat-square" alt="Audit Studio" />
   <img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License" />
