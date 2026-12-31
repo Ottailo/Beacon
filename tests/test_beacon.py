@@ -14,14 +14,14 @@ GOOD_HTML = """<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Asfacile Policy Quotes for Motor Fleets</title>
+  <title>FleetCover Policy Quotes for Motor Fleets</title>
   <meta name="description" content="Compare commercial motor insurance quotes across licensed West African underwriters with verified policy terms in minutes.">
-  <link rel="canonical" href="https://asfacile.com/motor-fleets">
+  <link rel="canonical" href="https://fleetcover.example.com/motor-fleets">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
-    "name": "Asfacile",
+    "name": "FleetCover",
     "applicationCategory": "BusinessApplication"
   }
   </script>
@@ -46,11 +46,11 @@ User-agent: ClaudeBot
 Allow: /
 """
 
-GOOD_LLMS = """# Asfacile
-> Commercial insurance quoting platform for West African businesses.
+GOOD_LLMS = """# FleetCover
+> Commercial insurance quoting platform for regional businesses.
 
 ## Core Pages
-- [Motor Fleet Quotes](https://asfacile.com/motor-fleets): Compare licensed fleet policies
+- [Motor Fleet Quotes](https://fleetcover.example.com/motor-fleets): Compare licensed fleet policies
 """
 
 
@@ -121,7 +121,7 @@ class TestBeacon(unittest.TestCase):
         citable_html = """<!doctype html>
 <html><head>
 <script type="application/ld+json">
-{"@context": "https://schema.org", "@type": "FAQPage", "name": "Asfacile Fleet FAQ", "url": "https://asfacile.com/faq", "mainEntity": []}
+{"@context": "https://schema.org", "@type": "FAQPage", "name": "FleetCover Fleet FAQ", "url": "https://fleetcover.example.com/faq", "mainEntity": []}
 </script>
 </head><body>
 <h1>What is commercial fleet insurance?</h1>
@@ -235,6 +235,14 @@ class TestBeacon(unittest.TestCase):
         self.assertIn("canonical-conflict", codes)
         self.assertIn("waf-bot-challenge", codes)
         self.assertIn("slow-response", codes)
+
+    def test_studio_installer_check_json(self) -> None:
+        install_py = Path(__file__).resolve().parents[1] / "setup" / "install.py"
+        proc = subprocess.run([sys.executable, str(install_py), "--check", "--json"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["studio"], "Beacon")
+        self.assertIn("core", payload["profiles"])
 
 
 if __name__ == "__main__":
